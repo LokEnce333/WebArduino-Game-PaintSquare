@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Arduino WebSerial</title>
+  <style>
+    body { font-family: system-ui, Arial; padding: 16px; }
+    #log { white-space: pre-wrap; border: 1px solid #ccc; padding: 8px; height: 220px; overflow:auto; }
+    button { margin-right: 8px; }
+  </style>
+</head>
+<body>
+  <button id="btnConnect">Подключиться</button>
+  <button id="btnLedOn" disabled>LED ON</button>
+  <button id="btnLedOff" disabled>LED OFF</button>
+  <div id="status">Статус: не подключено</div>
+  <div id="log"></div>
+
+<script>
+  let port;
+  let reader;
+
+  const $ = (id) => document.getElementById(id);
+  const log = (s) => { $("log").textContent += s + "\n"; $("log").scrollTop = $("log").scrollHeight; };
+  const setStatus = (s) => $("status").textContent = "Статус: " + s;
+
+  async function connect() {
+    if (!("serial" in navigator)) {
+      setStatus("Web Serial API не поддерживается этим браузером");
+      return;
+    }
+
+    try {
+      port = await navigator.serial.requestPort(); // обязательно по клику [web:19]
+      await port.open({ baudRate: 9600 });
+
+      setStatus("подключено");
+      $("btnLedOn").disabled = false;
+      $("btnLedOff").disabled = false;
+
+      const decoder = new TextDecoder();
+      reader = port.readable.getReader();
+
+      (async () => {
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) log("RX: " + decoder.decode(value));
+          }
+        } catch (e) {
+          log("Reader error: " + e);
+        }
+      })();
+
+    } catch (e) {
+      setStatus("ошибка подключения");
+      log("Connect error: " + e);
+    }
+  }
+
+  async function sendLine(line) {
+    if (!port || !port.writable) return;
+    const writer = port.writable.getWriter();
+    try {
+      const data = new TextEncoder().encode(line + "\n");
+      await writer.write(data);
+      log("TX: " + line);
+    } finally {
+      writer.releaseLock();
+    }
+  }
+
+  $("btnConnect").addEventListener("click", connect);
+  $("btnLedOn").addEventListener("click", () => sendLine("LED_ON"));
+  $("btnLedOff").addEventListener("click", () => sendLine("LED_OFF"));
+</script>
+</body>
+</html>

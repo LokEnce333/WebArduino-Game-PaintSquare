@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Paint — Indie Prototype</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+
+  <body>
+    <header>
+      <div class="title">
+        <h1>PAINT//GRID</h1>
+        <p class="subtitle">Arduino joystick input • Web Serial • tiny indie prototype</p>
+      </div>
+      <div class="badge" id="statusBadge">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Not connected</span>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="panel">
+        <div class="hd">
+          <div class="kicker">Control deck</div>
+          <div class="kicker" style="color:rgba(255,212,0,.75)">v0.1</div>
+        </div>
+        <div class="bd controls">
+          <button class="btn primary" id="connect">Connect Arduino</button>
+
+          <div class="row">
+            <button class="btn ghost" id="plus_speed">Speed +</button>
+            <button class="btn ghost" id="minus_speed">Speed −</button>
+          </div>
+
+          <div class="stat">
+            <div class="label">Step interval</div>
+            <div class="value"><span id="speedLabel">120</span> ms</div>
+          </div>
+
+          <p class="hint">
+            <strong>Move:</strong> tilt joystick<br />
+            <strong>Paint:</strong> press joystick button (toggle cell)<br />
+            Tip: keep the stick centered for no movement.
+          </p>
+
+          <div class="stat">
+            <div class="label">Canvas</div>
+            <div class="value">720×480 • Cell 30px</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel gameStage">
+        <div class="hd">
+          <div class="kicker">Playfield</div>
+          <div class="kicker" style="color:rgba(49,231,255,.75)">GRID MODE</div>
+        </div>
+
+        <div class="frame">
+          <canvas width="720" height="480" id="canvas">Refresh page</canvas>
+        </div>
+
+        <div class="footerBar">
+          <div>Goal: paint patterns. No score yet.</div>
+          <div>Build: Web</div>
+        </div>
+
+        <div class="frame" style="padding-top:0">
+          <div id="log"></div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const ex = $("canvas");
+      const ctx = ex.getContext("2d");
+
+      const statusDot = $("statusDot");
+      const statusText = $("statusText");
+
+      function setStatus(state, text){
+        statusText.textContent = text;
+        statusDot.classList.remove("ok","err");
+        if(state === "ok") statusDot.classList.add("ok");
+        if(state === "err") statusDot.classList.add("err");
+      }
+
+      const CELL = 30;
+      const COLS = ex.width / CELL;
+      const ROWS = ex.height / CELL;
+
+      const grid = [];
+      for (let i = 0; i < ROWS; i++) {
+        grid[i] = [];
+        for (let j = 0; j < COLS; j++) {
+          grid[i][j] = 0;
+        }
+      }
+
+      let pcx = Math.floor(COLS / 2);
+      let pcy = Math.floor(ROWS / 2);
+
+      let moveCooldown = 0;
+      const MOVE_INTERVAL = 120;
+      let currentMoveInterval = MOVE_INTERVAL;
+
+      let port = null;
+      let reader = null;
+      let buff = "";
+
+      function log(msg) {
+        const el = $("log");
+        el.textContent += msg + "\n";
+        el.scrollTop = el.scrollHeight;
+        console.log(msg);
+      }
+
+      let X = 512;
+      let Y = 512;
+      let click = 0;
+
+      let prevClick = 0;
+      let paintCooldown = 0;
+      const PAINT_INTERVAL = 150;
+
+      let lastTime = null;
+
+      function updateSpeedLabel(){
+        $("speedLabel").textContent = String(currentMoveInterval);
+      }
+      updateSpeedLabel();
+
+      function update(dt) {
+        moveCooldown -= dt * 1000;
+        paintCooldown -= dt * 1000;
+
+        if (moveCooldown <= 0) {
+          const center = 512;
+          const deadZone = 50;
+
+          let dx = 0;
+          let dy = 0;
+
+          if (X < center - deadZone) dx = -1;
+          else if (X > center + deadZone) dx = 1;
+
+          if (Y < center - deadZone) dy = -1;
+          else if (Y > center + deadZone) dy = 1;
+
+          if (dx !== 0 || dy !== 0) {
+            const newX = pcx + dx;
+            const newY = pcy + dy;
+
+            if (newX >= 0 && newX < COLS) pcx = newX;
+            if (newY >= 0 && newY < ROWS) pcy = newY;
+
+            moveCooldown = currentMoveInterval;
+          }
+        }
+
+        if (click === 1 && prevClick === 0 && paintCooldown <= 0) {
+          if (pcy >= 0 && pcy < ROWS && pcx >= 0 && pcx < COLS) {
+            grid[pcy][pcx] = grid[pcy][pcx] === 0 ? 1 : 0;
+          }
+          paintCooldown = PAINT_INTERVAL;
+        }
+
+        prevClick = click;
+      }
+
+      function draw() {
+        ctx.fillStyle = "black";
+        ctx.fillRect(0, 0, ex.width, ex.height);
+
+        for (let gy = 0; gy < ROWS; gy++) {
+          for (let gx = 0; gx < COLS; gx++) {
+            if (grid[gy][gx] === 1) {
+              ctx.fillStyle = "yellow";
+              ctx.fillRect(gx * CELL, gy * CELL, CELL, CELL);
+            }
+          }
+        }
+
+        ctx.fillStyle = "yellow";
+        ctx.fillRect(pcx * CELL, pcy * CELL, CELL, CELL);
+      }
+
+      function handleLine(line) {
+        line = line.trim();
+        if (!line) return;
+
+        const parts = line.split(";");
+        if (parts.length < 3) return;
+
+        const x = parseInt(parts[0], 10);
+        const y = parseInt(parts[1], 10);
+        const c = parseInt(parts[2], 10);
+
+        if (Number.isNaN(x) || Number.isNaN(y) || Number.isNaN(c)) return;
+
+        X = x;
+        Y = y;
+        click = c;
+      }
+
+      async function connect() {
+        if (!("serial" in navigator)) {
+          setStatus("err", "Web Serial unsupported");
+          alert("Web Serial API не поддерживается этим браузером");
+          return;
+        }
+
+        try {
+          port = await navigator.serial.requestPort();
+          await port.open({ baudRate: 9600 });
+
+          setStatus("ok", "Connected");
+          log("Connected.");
+
+          const textDecoder = new TextDecoderStream();
+          port.readable.pipeTo(textDecoder.writable);
+          reader = textDecoder.readable.getReader();
+
+          (async () => {
+            try {
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) {
+                  log("Port closed.");
+                  setStatus("err", "Disconnected");
+                  reader.releaseLock();
+                  break;
+                }
+                if (value) {
+                  let chunk = value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+                  buff += chunk;
+
+                  let idx;
+                  while ((idx = buff.indexOf("\n")) >= 0) {
+                    const line = buff.slice(0, idx);
+                    buff = buff.slice(idx + 1);
+                    handleLine(line);
+                  }
+                }
+              }
+            } catch (e) {
+              console.error("Read error:", e);
+              setStatus("err", "Read error");
+              log("Read error: " + e);
+            }
+          })();
+
+        } catch (e) {
+          console.error(e);
+          setStatus("err", "Connect failed");
+          alert("Ошибка: " + e);
+        }
+      }
+
+      function plusSpeed(){
+        currentMoveInterval = Math.max(40, currentMoveInterval - 20);
+        updateSpeedLabel();
+        log("Speed+: interval " + currentMoveInterval + " ms");
+      }
+      function minusSpeed(){
+        currentMoveInterval = Math.min(400, currentMoveInterval + 20);
+        updateSpeedLabel();
+        log("Speed-: interval " + currentMoveInterval + " ms");
+      }
+
+      $("connect").addEventListener("click", connect);
+      $("plus_speed").addEventListener("click", plusSpeed);
+      $("minus_speed").addEventListener("click", minusSpeed);
+
+      function loop(timestamp) {
+        if (lastTime == null) lastTime = timestamp;
+        const dt = (timestamp - lastTime) / 1000;
+        lastTime = timestamp;
+
+        update(dt);
+        draw();
+
+        requestAnimationFrame(loop);
+      }
+
+      setStatus("", "Not connected");
+      requestAnimationFrame(loop);
+    </script>
+  </body>
+</html>
